@@ -11,7 +11,7 @@ final class AdblockRulesTests: XCTestCase {
     }
 
     func testValidatorRejectsUnsupportedWebKitRegex() {
-        let badJSON = """
+        let badLookaheadJSON = """
         [
           {
             "trigger": { "url-filter": "^https?://example\\\\.com/(?=ads)" },
@@ -19,9 +19,17 @@ final class AdblockRulesTests: XCTestCase {
           }
         ]
         """
-        let result = AdblockRuleCatalog.validateRulesJSON(badJSON)
-        XCTAssertFalse(result.isValid)
-        XCTAssertFalse(result.errors.isEmpty)
+        XCTAssertFalse(AdblockRuleCatalog.validateRulesJSON(badLookaheadJSON).isValid)
+
+        let badDisjunctionJSON = """
+        [
+          {
+            "trigger": { "url-filter": "^https?://(a|b)\\\\.example\\\\.com/" },
+            "action": { "type": "block" }
+          }
+        ]
+        """
+        XCTAssertFalse(AdblockRuleCatalog.validateRulesJSON(badDisjunctionJSON).isValid)
     }
 
     @MainActor

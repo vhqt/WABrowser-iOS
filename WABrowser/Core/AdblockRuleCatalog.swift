@@ -141,14 +141,15 @@ public enum AdblockRuleCatalog {
     }
 
     private static func containsUnsupportedWebKitRegexFeature(_ pattern: String) -> Bool {
-        // WebKit Content Blocker regex subset forbids lookarounds and {m,n} quantifiers.
+        // WebKit Content Blocker DFA regex subset forbids disjunctions (`|`), lookarounds,
+        // backreferences, shorthand classes, and `{m,n}` quantifiers.
         let forbiddenTokens = ["(?=", "(?!", "(?<=", "(?<!", "\\1", "\\2", "\\d", "\\w", "\\s"]
         for token in forbiddenTokens {
             if pattern.contains(token) {
                 return true
             }
         }
-        // Check for unescaped curly brace quantifiers like `{2,4}`.
+        // Check for unescaped `{`, `}`, or `|` (disjunctions are not supported by WKContentRuleList).
         var escaped = false
         for ch in pattern {
             if escaped {
@@ -159,7 +160,7 @@ public enum AdblockRuleCatalog {
                 escaped = true
                 continue
             }
-            if ch == "{" || ch == "}" {
+            if ch == "{" || ch == "}" || ch == "|" {
                 return true
             }
         }
