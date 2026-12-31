@@ -96,12 +96,26 @@ WABrowser-iOS/
 │       ├── AdblockRules.json            # Bộ quy tắc WKContentRuleList gọn nhẹ
 │       └── Assets.xcassets/             # AppIcon (1024x1024), WABrowserLogo, AccentColor, LaunchBackground
 ├── WABrowserTests/                      # Bộ XCTest (URLResolver, Settings, Adblock, TabMemoryPolicy, BrowserStore)
-└── .github/workflows/ios-ci.yml         # CI build & chạy XCTest tự động trên macOS / Xcode Simulator
+└── .github/workflows/
+    ├── build-ipa.yml                    # Build tự động file .ipa (unsigned) và tải về từ GitHub Actions Artifacts
+    └── ios-ci.yml                       # CI build & chạy XCTest tự động trên macOS / Xcode Simulator
 ```
 
 ---
 
-## 5. Hướng dẫn mở bằng Xcode, build và cài đặt lên iPhone
+## 5. Build file `.ipa` tự động qua GitHub Actions (`build-ipa`)
+
+Không cần máy Mac cục bộ — repository đã tích hợp sẵn workflow [`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml) chạy trên `macos-15`:
+
+1. Mở tab **Actions** trên GitHub → chọn workflow **Build IPA**.
+2. Workflow tự động chạy mỗi khi push lên `main` (hoặc nhấn **Run workflow** để build thủ công).
+3. Sau khi hoàn tất, tải tệp **`WABrowser-IPA`** (`WABrowser-v1.0.0-b1-unsigned.ipa`) trong mục **Artifacts** (kèm dung lượng và mã SHA-256 trong trang tóm tắt).
+4. Cài `.ipa` lên iPhone bằng **Sideloadly**, **AltStore**, **SideStore**, **Feather** hoặc **TrollStore** (hoặc ký lại bằng chứng chỉ Apple Developer của bạn).
+5. Khi đẩy tag dạng `v1.0.0`, workflow sẽ tự động đính kèm file `.ipa` vào **GitHub Releases**.
+
+---
+
+## 6. Hướng dẫn mở bằng Xcode, build và cài đặt lên iPhone
 
 ### Yêu cầu môi trường
 - **macOS** với **Xcode 15.0 trở lên** (khuyến nghị Xcode 16).
@@ -143,7 +157,7 @@ xcodebuild build \
 
 ---
 
-## 6. Trạng thái kiểm thử & những hạng mục cần xác minh trên máy Mac/iPhone thật
+## 7. Trạng thái kiểm thử & những hạng mục cần xác minh trên máy Mac/iPhone thật
 
 - **Đã kiểm thử trực tiếp trong môi trường phát triển (Windows + Swift 6.4.4)**:
   - Kiểm tra cú pháp Swift (`swiftc -parse`) toàn bộ 23 tệp `.swift` (`WABrowser/` và `WABrowserTests/`).
