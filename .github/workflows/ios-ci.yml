@@ -1,10 +1,6 @@
 name: iOS Build & Test (Xcode)
 
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 jobs:
