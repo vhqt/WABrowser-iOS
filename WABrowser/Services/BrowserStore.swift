@@ -117,11 +117,12 @@ public final class BrowserStore: ObservableObject {
 
     public init(
         settingsStorage: BrowserSettingsStorage = BrowserSettingsStorage(),
-        adblockService: AdblockService = AdblockService(),
+        adblockService: AdblockService? = nil,
         memoryPolicy: TabMemoryPolicy = TabMemoryPolicy(maxLiveWebViews: 6)
     ) {
+        let resolvedAdblockService = adblockService ?? AdblockService()
         self.settingsStorage = settingsStorage
-        self.adblockService = adblockService
+        self.adblockService = resolvedAdblockService
         self.memoryPolicy = memoryPolicy
 
         let initialAdblock = settingsStorage.adblockEnabled
@@ -134,7 +135,7 @@ public final class BrowserStore: ObservableObject {
         self.activeTabID = firstTab.id
 
         // Compile Adblock rules up front if enabled so the very first navigation is protected.
-        adblockService.prepareRules(enabled: initialAdblock)
+        resolvedAdblockService.prepareRules(enabled: initialAdblock)
 
         observeSystemMemoryWarnings()
     }
