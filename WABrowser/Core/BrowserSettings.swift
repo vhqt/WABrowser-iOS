@@ -38,13 +38,14 @@ public struct AppVersionInfo: Equatable, Sendable {
 }
 
 /// Lightweight preference persistence.
-/// Strictly stores ONLY 3 app preferences (Adblock on/off, default search engine, appearance mode).
+/// Strictly stores ONLY app preferences (Adblock on/off, default search engine, appearance mode, private lock on/off).
 /// Never stores browsing history, visited URLs, bookmarks, or user accounts.
 public final class BrowserSettingsStorage {
     public enum Keys {
         public static let adblockEnabled = "wabrowser.settings.adblockEnabled"
         public static let searchEngine = "wabrowser.settings.searchEngine"
         public static let appearanceMode = "wabrowser.settings.appearanceMode"
+        public static let privateLockEnabled = "wabrowser.settings.privateLockEnabled"
     }
 
     private let defaults: UserDefaults
@@ -89,6 +90,19 @@ public final class BrowserSettingsStorage {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+        }
+    }
+
+    /// Auto-lock Private (Incognito) tabs with Face ID / Touch ID / Passcode when exiting. Enabled by default.
+    public var privateLockEnabled: Bool {
+        get {
+            if defaults.object(forKey: Keys.privateLockEnabled) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.privateLockEnabled)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.privateLockEnabled)
         }
     }
 }

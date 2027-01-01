@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// Minimalist Settings screen containing strictly the 5 essential preferences:
-/// Adblock toggle + real status, Default Search Engine, Appearance (Light/Dark/System),
-/// Privacy Policy & App Info, and App Version.
+/// Minimalist Settings screen containing strictly the essential preferences:
+/// Adblock toggle + real status, Private Mode auto-lock (Face ID / Passcode),
+/// Default Search Engine, Appearance (Light/Dark/System), Privacy Policy & App Info, and App Version.
 public struct SettingsView: View {
     @ObservedObject public var store: BrowserStore
     @ObservedObject public var adblockService: AdblockService
+    @ObservedObject public var privateAuthService: PrivateAuthService
 
+    @State private var isShowingPasscodeSheet = false
     private let versionInfo = AppVersionInfo.current()
 
     public var body: some View {
@@ -40,6 +42,40 @@ public struct SettingsView: View {
                     Text("Adblock")
                 } footer: {
                     Text(AdblockRuleCatalog.limitationsNote)
+                }
+
+                Section {
+                    Toggle(
+                        "Khóa tab ẩn danh khi thoát",
+                        isOn: Binding(
+                            get: { store.privateLockEnabled },
+                            set: { store.setPrivateLockEnabled($0) }
+                        )
+                    )
+                    .tint(WATheme.accent)
+                    .disabled(store.isPrivateContentLocked)
+
+                    Button {
+                        isShowingPasscodeSheet = true
+                    } label: {
+                        HStack {
+                            Text(privateAuthService.hasCustomPasscode ? "Đổi / xóa mật khẩu ẩn danh" : "Đặt mật khẩu ẩn danh riêng")
+                                .foregroundColor(store.isPrivateContentLocked ? .secondary : .primary)
+                            Spacer()
+                            Text(privateAuthService.hasCustomPasscode ? "Đã đặt" : "Tùy chọn")
+                                .font(.system(size: 14))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .disabled(store.isPrivateContentLocked)
+                } header: {
+                    Text("Ẩn danh & Khóa bảo vệ")
+                } footer: {
+                    Text(
+                        store.isPrivateContentLocked
+                            ? "Các tab ẩn danh đang được khóa. Hãy mở khóa mục ẩn danh trước khi thay đổi cài đặt khóa bảo vệ."
+                            : "Mặc định sử dụng Face ID / Touch ID hoặc mật mã iPhone để tự động khóa các tab ẩn danh ngay khi bạn rời khỏi mục ẩn danh hoặc thoát ứng dụng."
+                    )
                 }
 
                 Section("Tìm kiếm & Giao diện") {
@@ -100,6 +136,10 @@ public struct SettingsView: View {
                     .foregroundColor(WATheme.accent)
                 }
             }
+            .sheet(isPresented: $isShowingPasscodeSheet) {
+                PrivatePasscodeSetupSheet(authService: privateAuthService)
+                    .preferredColorScheme(store.preferredColorScheme)
+            }
         }
     }
 
@@ -110,6 +150,78 @@ public struct SettingsView: View {
         case .disabled: return .secondary
         case .failed: return .red
         }
+    }
+}
+
+private struct PrivatePasscodeSetupSheet: View {
+    @ObservedObject var authService: PrivateAuthService
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var passcode: String = ""
+    @State private var confirmPasscode: String = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Mật khẩu mới (4–8 chữ số)", text: $passcode)
+                        .keyboardType(.numberPad)
+                    SecureField("Nhập lại mật khẩu", text: $confirmPasscode)
+                        .keyboardType(.numberPad)
+                } header: {
+                    Text("Mật khẩu riêng cho mục Ẩn danh")
+                } footer: {
+                    Text("Mật khẩu được băm SHA-256 kèm salt ngẫu nhiên và lưu trong iOS Keychain. Có thể dùng song song hoặc thay thế khi thiết bị không bật Face ID.")
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundColor(.red)
+                    }
+                }
+
+                Section {
+                    Button("Lưu mật khẩu") {
+                        savePasscode()
+                    }
+                    .foregroundColor(WATheme.accent)
+
+                    if authService.hasCustomPasscode {
+                        Button("Xóa mật khẩu riêng (dùng Face ID / Mật mã iPhone)", role: .destructive) {
+                            authService.clearCustomPasscode()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Mật khẩu ẩn danh")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Hủy") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func savePasscode() {
+        if let validationErr = PrivatePasscodeValidator.validate(passcode) {
+            errorMessage = validationErr
+            return
+        }
+        guard passcode.trimmingCharacters(in: .whitespacesAndNewlines)
+            == confirmPasscode.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            errorMessage = "Mật khẩu nhập lại không khớp."
+            return
+        }
+        if let saveErr = authService.setCustomPasscode(passcode) {
+            errorMessage = saveErr
+            return
+        }
+        dismiss()
     }
 }
 
@@ -142,12 +254,17 @@ private struct PrivacyAndAboutView: View {
 
                 infoBlock(
                     title: "Không lưu lịch sử duyệt web",
-                    body: "WABrowser không ghi danh sách website đã truy cập hay danh sách tab vào bộ nhớ lâu dài. Các tab chỉ tồn tại trong phiên hoạt động hiện tại và chỉ 3 tùy chọn cài đặt (Adblock, công cụ tìm kiếm, giao diện sáng/tối) được lưu cục bộ."
+                    body: "WABrowser không ghi danh sách website đã truy cập hay danh sách tab vào bộ nhớ lâu dài. Các tab chỉ tồn tại trong phiên hoạt động hiện tại và chỉ các tùy chọn cài đặt cơ bản được lưu cục bộ."
                 )
 
                 infoBlock(
-                    title: "Cookies & Dữ liệu từ website bên thứ ba",
-                    body: "WABrowser sử dụng công cụ WKWebView tiêu chuẩn của Apple (WKWebsiteDataStore.default()) để tương thích tốt với website hiện đại. Do đó, các website bên thứ ba vẫn có thể lưu cookies hoặc phiên đăng nhập của riêng website đó trên thiết bị theo cơ chế chuẩn của iOS."
+                    title: "Chế độ Ẩn danh & Khóa bảo vệ tự động",
+                    body: "Các tab trong mục Ẩn danh sử dụng kho dữ liệu tạm không lưu đĩa (WKWebsiteDataStore.nonPersistent()), tách biệt hoàn toàn khỏi tab thường và bị xóa sạch ngay khi đóng hết tab ẩn danh. Khi bạn rời mục ẩn danh hoặc chuyển khỏi ứng dụng, hệ thống tự động khóa bằng Face ID / Touch ID / mật mã."
+                )
+
+                infoBlock(
+                    title: "Cookies & Dữ liệu từ website bên thứ ba (tab thường)",
+                    body: "Tab thường sử dụng WKWebView tiêu chuẩn của Apple (WKWebsiteDataStore.default()) để tương thích tốt với website hiện đại. Do đó, các website bên thứ ba vẫn có thể lưu cookies hoặc phiên đăng nhập của riêng website đó trên thiết bị theo cơ chế chuẩn của iOS."
                 )
 
                 infoBlock(

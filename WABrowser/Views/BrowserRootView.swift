@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Root browser screen orchestrating the top Address Bar, active tab viewport (New Tab / WebView / Error),
-/// bottom one-hand toolbar, Tab Switcher, Settings sheet, and safe JavaScript dialog presentation.
+/// bottom one-hand toolbar, Tab Switcher (Normal & Private), Settings sheet,
+/// automatic Private Lock Shield, and safe JavaScript dialog presentation.
 public struct BrowserRootView: View {
     @ObservedObject public var store: BrowserStore
     @State private var jsPromptInput: String = ""
@@ -11,38 +12,49 @@ public struct BrowserRootView: View {
     }
 
     public var body: some View {
-        ActiveTabChromeContainer(store: store, tab: store.activeTab)
-            .fullScreenCover(isPresented: $store.isShowingTabSwitcher) {
-                TabSwitcherView(store: store)
-                    .preferredColorScheme(store.preferredColorScheme)
+        ZStack {
+            ActiveTabChromeContainer(store: store, tab: store.activeTab)
+
+            if store.isViewingLockedPrivateTab {
+                PrivateLockOverlayView(store: store, showReturnToNormalButton: true)
+                    .zIndex(10)
             }
-            .sheet(isPresented: $store.isShowingSettings) {
-                SettingsView(store: store, adblockService: store.adblockService)
-                    .preferredColorScheme(store.preferredColorScheme)
-            }
-            .alert(
-                store.activeJavaScriptDialog?.hostTitle ?? "Trang web",
-                isPresented: Binding(
-                    get: { store.activeJavaScriptDialog != nil },
-                    set: { isPresented in
-                        if !isPresented {
-                            dismissActiveJSDialogAsCancel()
-                        }
+        }
+        .fullScreenCover(isPresented: $store.isShowingTabSwitcher) {
+            TabSwitcherView(store: store)
+                .preferredColorScheme(store.preferredColorScheme)
+        }
+        .sheet(isPresented: $store.isShowingSettings) {
+            SettingsView(
+                store: store,
+                adblockService: store.adblockService,
+                privateAuthService: store.privateAuthService
+            )
+            .preferredColorScheme(store.preferredColorScheme)
+        }
+        .alert(
+            store.activeJavaScriptDialog?.hostTitle ?? "Trang web",
+            isPresented: Binding(
+                get: { store.activeJavaScriptDialog != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        dismissActiveJSDialogAsCancel()
                     }
-                ),
-                presenting: store.activeJavaScriptDialog
-            ) { dialog in
-                jsDialogButtons(for: dialog)
-            } message: { dialog in
-                Text(jsDialogMessage(for: dialog))
-            }
-            .onChange(of: store.activeJavaScriptDialog?.id) { _ in
-                if case .prompt(_, let defaultText, _) = store.activeJavaScriptDialog?.kind {
-                    jsPromptInput = defaultText ?? ""
-                } else {
-                    jsPromptInput = ""
                 }
+            ),
+            presenting: store.activeJavaScriptDialog
+        ) { dialog in
+            jsDialogButtons(for: dialog)
+        } message: { dialog in
+            Text(jsDialogMessage(for: dialog))
+        }
+        .onChange(of: store.activeJavaScriptDialog?.id) { _ in
+            if case .prompt(_, let defaultText, _) = store.activeJavaScriptDialog?.kind {
+                jsPromptInput = defaultText ?? ""
+            } else {
+                jsPromptInput = ""
             }
+        }
     }
 
     @ViewBuilder
@@ -143,10 +155,13 @@ private struct ActiveTabChromeContainer: View {
 
             BottomToolbarView(
                 tab: tab,
-                tabCount: store.tabCount,
+                tabCount: store.activeSpaceTabCount,
+                isPrivateMode: store.activeSpace == .privateMode,
                 onBack: { store.goBack() },
                 onForward: { store.goForward() },
                 onNewTab: { store.createNewTab(select: true, focusAddressBar: false) },
+                onNewPrivateTab: { store.createNewPrivateTab(select: true, focusAddressBar: false) },
+                onCloseCurrentTab: { store.closeActiveTab() },
                 onShowTabs: { store.openTabSwitcher() },
                 onShowSettings: {
                     store.isEditingAddressBar = false
@@ -165,6 +180,7 @@ private struct ActiveTabChromeContainer: View {
             }
         } else if tab.isNewTab {
             NewTabView(
+                isPrivate: tab.isPrivate,
                 onTapSearchBar: {
                     store.addressInputText = ""
                     store.isEditingAddressBar = true
@@ -176,10 +192,9 @@ private struct ActiveTabChromeContainer: View {
         } else if let controller = tab.webController {
             WebViewContainerView(webView: controller.webView)
         } else {
-            // Brief loading state while a memory-suspended tab is waking up.
             VStack(spacing: 12) {
                 ProgressView()
-                    .tint(WATheme.accent)
+                    .tint(tab.isPrivate ? WATheme.privateAccent : WATheme.accent)
                 Text("Đang khôi phục trang...")
                     .font(.system(size: 14))
                     .foregroundColor(.secondary)

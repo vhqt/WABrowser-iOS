@@ -45,6 +45,7 @@ private final class OnceBox<Value> {
 @MainActor
 public final class TabWebViewController: NSObject, WKNavigationDelegate, WKUIDelegate {
     public let webView: WKWebView
+    public let isPrivate: Bool
 
     public var onStateChanged: (() -> Void)?
     public var onLoadError: ((TabLoadError?) -> Void)?
@@ -57,10 +58,15 @@ public final class TabWebViewController: NSObject, WKNavigationDelegate, WKUIDel
     private var pendingScrollRestoreY: CGFloat?
     private var isTornDown = false
 
-    public init(adblockService: AdblockService, adblockEnabled: Bool) {
+    public init(
+        adblockService: AdblockService,
+        adblockEnabled: Bool,
+        websiteDataStore: WKWebsiteDataStore = .default(),
+        isPrivate: Bool = false
+    ) {
         let config = WKWebViewConfiguration()
-        // Standard iOS website data store so third-party websites preserve user logins normally.
-        config.websiteDataStore = .default()
+        // Normal tabs use `.default()`; Private tabs use an ephemeral `.nonPersistent()` data store.
+        config.websiteDataStore = websiteDataStore
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -78,6 +84,7 @@ public final class TabWebViewController: NSObject, WKNavigationDelegate, WKUIDel
         view.scrollView.keyboardDismissMode = .onDrag
 
         self.webView = view
+        self.isPrivate = isPrivate
         super.init()
 
         view.navigationDelegate = self
@@ -345,9 +352,10 @@ public final class TabWebViewController: NSObject, WKNavigationDelegate, WKUIDel
             return
         }
 
+        let newTabTitle = isPrivate ? "Mở trong tab ẩn danh mới" : "Mở trong tab mới"
         let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             let openNewTab = UIAction(
-                title: "Mở trong tab mới",
+                title: newTabTitle,
                 image: UIImage(systemName: "plus.square.on.square")
             ) { [weak self] _ in
                 self?.onOpenInNewTab?(linkURL)

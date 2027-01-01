@@ -4,11 +4,12 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Represents a single browser tab in active session memory only.
+/// Represents a single browser tab (Normal or Private) in active session memory only.
 /// Never persisted to disk (zero browsing history storage).
 @MainActor
 public final class BrowserTab: ObservableObject, Identifiable {
     public let id: UUID
+    public let isPrivate: Bool
 
     @Published public var url: URL?
     @Published public var title: String
@@ -24,10 +25,16 @@ public final class BrowserTab: ObservableObject, Identifiable {
     public var lastAccessedAt: Date = Date()
     public var webController: TabWebViewController?
 
-    public init(id: UUID = UUID(), url: URL? = nil, title: String = "Tab mới") {
+    public init(
+        id: UUID = UUID(),
+        isPrivate: Bool = false,
+        url: URL? = nil,
+        title: String? = nil
+    ) {
         self.id = id
+        self.isPrivate = isPrivate
         self.url = url
-        self.title = title
+        self.title = title ?? (isPrivate ? "Tab ẩn danh" : "Tab mới")
     }
 
     public var isNewTab: Bool {
@@ -44,7 +51,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
             return trimmed
         }
         let domain = displayDomain
-        return domain.isEmpty ? "Tab mới" : domain
+        if !domain.isEmpty {
+            return domain
+        }
+        return isPrivate ? "Tab ẩn danh" : "Tab mới"
     }
 
     public var isSecure: Bool {
@@ -92,15 +102,24 @@ public final class BrowserTab: ObservableObject, Identifiable {
     }
 }
 
-/// Central session coordinator for tabs, navigation, memory optimization, and Adblock state.
+/// Central session coordinator for Normal & Private tabs, navigation, memory optimization,
+/// Adblock synchronization, and automatic Face ID / Passcode locking of Private tabs.
 @MainActor
 public final class BrowserStore: ObservableObject {
     @Published public private(set) var tabs: [BrowserTab] = []
+    @Published public private(set) var privateTabs: [BrowserTab] = []
+
+    @Published public private(set) var activeSpace: TabSpace = .normal
     @Published public var activeTabID: UUID
+    @Published public var switcherSpace: TabSpace = .normal
 
     @Published public var adblockEnabled: Bool
     @Published public var searchEngine: SearchEngine
     @Published public var appearanceMode: AppearanceMode
+    @Published public var privateLockEnabled: Bool
+
+    @Published public private(set) var isPrivateLocked: Bool = false
+    @Published public var privateAuthError: String?
 
     @Published public var isShowingTabSwitcher: Bool = false
     @Published public var isShowingSettings: Bool = false
@@ -110,29 +129,40 @@ public final class BrowserStore: ObservableObject {
     @Published public var activeJavaScriptDialog: JavaScriptDialogRequest?
 
     public let adblockService: AdblockService
+    public let privateAuthService: PrivateAuthService
+
     private let settingsStorage: BrowserSettingsStorage
     private let memoryPolicy: TabMemoryPolicy
+    private var lockStateMachine = PrivateLockStateMachine()
+    private var privateDataStore: WKWebsiteDataStore = .nonPersistent()
+    private var lastNormalTabID: UUID
+    private var lastPrivateTabID: UUID?
     private var cancellables: Set<AnyCancellable> = []
     private var toastClearTask: Task<Void, Never>?
 
     public init(
         settingsStorage: BrowserSettingsStorage = BrowserSettingsStorage(),
         adblockService: AdblockService? = nil,
+        privateAuthService: PrivateAuthService? = nil,
         memoryPolicy: TabMemoryPolicy = TabMemoryPolicy(maxLiveWebViews: 6)
     ) {
         let resolvedAdblockService = adblockService ?? AdblockService()
+        let resolvedPrivateAuthService = privateAuthService ?? PrivateAuthService()
         self.settingsStorage = settingsStorage
         self.adblockService = resolvedAdblockService
+        self.privateAuthService = resolvedPrivateAuthService
         self.memoryPolicy = memoryPolicy
 
         let initialAdblock = settingsStorage.adblockEnabled
         self.adblockEnabled = initialAdblock
         self.searchEngine = settingsStorage.searchEngine
         self.appearanceMode = settingsStorage.appearanceMode
+        self.privateLockEnabled = settingsStorage.privateLockEnabled
 
-        let firstTab = BrowserTab()
+        let firstTab = BrowserTab(isPrivate: false)
         self.tabs = [firstTab]
         self.activeTabID = firstTab.id
+        self.lastNormalTabID = firstTab.id
 
         // Compile Adblock rules up front if enabled so the very first navigation is protected.
         resolvedAdblockService.prepareRules(enabled: initialAdblock)
@@ -141,21 +171,53 @@ public final class BrowserStore: ObservableObject {
     }
 
     public var activeTab: BrowserTab {
-        if let found = tabs.first(where: { $0.id == activeTabID }) {
-            return found
+        if activeSpace == .privateMode,
+           let foundPrivate = privateTabs.first(where: { $0.id == activeTabID }) {
+            return foundPrivate
         }
-        if let first = tabs.first {
-            activeTabID = first.id
-            return first
+        if let foundNormal = tabs.first(where: { $0.id == activeTabID }) {
+            return foundNormal
         }
-        let fallback = BrowserTab()
-        tabs = [fallback]
-        activeTabID = fallback.id
-        return fallback
+        if let fallbackNormal = tabs.first(where: { $0.id == lastNormalTabID }) ?? tabs.first {
+            activeSpace = .normal
+            activeTabID = fallbackNormal.id
+            lastNormalTabID = fallbackNormal.id
+            return fallbackNormal
+        }
+        let fresh = BrowserTab(isPrivate: false)
+        tabs = [fresh]
+        activeSpace = .normal
+        activeTabID = fresh.id
+        lastNormalTabID = fresh.id
+        return fresh
+    }
+
+    public var allTabs: [BrowserTab] {
+        tabs + privateTabs
     }
 
     public var tabCount: Int {
         tabs.count
+    }
+
+    public var privateTabCount: Int {
+        privateTabs.count
+    }
+
+    /// Count shown on the bottom toolbar badge (matches the currently active space: Normal or Private).
+    public var activeSpaceTabCount: Int {
+        activeSpace == .privateMode ? max(1, privateTabs.count) : tabs.count
+    }
+
+    public var isViewingLockedPrivateTab: Bool {
+        activeSpace == .privateMode && isPrivateContentLocked
+    }
+
+    public var isPrivateContentLocked: Bool {
+        lockStateMachine.shouldProtectPrivateContent(
+            hasPrivateTabs: !privateTabs.isEmpty,
+            lockEnabled: privateLockEnabled
+        )
     }
 
     public var preferredColorScheme: ColorScheme? {
@@ -170,8 +232,9 @@ public final class BrowserStore: ObservableObject {
 
     public func submitAddressBarInput(_ rawInput: String) {
         isEditingAddressBar = false
-        let result = URLResolver.resolve(rawInput, searchEngine: searchEngine)
+        guard !isViewingLockedPrivateTab else { return }
 
+        let result = URLResolver.resolve(rawInput, searchEngine: searchEngine)
         switch result {
         case .url(let url):
             loadURL(url, in: activeTab)
@@ -195,14 +258,17 @@ public final class BrowserStore: ObservableObject {
     }
 
     public func goBack() {
+        guard !isViewingLockedPrivateTab else { return }
         activeTab.webController?.goBack()
     }
 
     public func goForward() {
+        guard !isViewingLockedPrivateTab else { return }
         activeTab.webController?.goForward()
     }
 
     public func reloadOrStop() {
+        guard !isViewingLockedPrivateTab else { return }
         let tab = activeTab
         if tab.isLoading {
             tab.webController?.stopLoading()
@@ -220,12 +286,13 @@ public final class BrowserStore: ObservableObject {
     }
 
     public func copyActiveAddress() {
-        guard let url = activeTab.url else { return }
+        guard !isViewingLockedPrivateTab, let url = activeTab.url else { return }
         UIPasteboard.general.string = url.absoluteString
         showToast("Đã sao chép địa chỉ")
     }
 
     public func pasteAndGo() {
+        guard !isViewingLockedPrivateTab else { return }
         guard let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !pasted.isEmpty else {
             showToast("Bảng nhớ tạm đang trống")
@@ -234,16 +301,31 @@ public final class BrowserStore: ObservableObject {
         submitAddressBarInput(pasted)
     }
 
-    // MARK: - Tab Management
+    // MARK: - Tab Management (Normal & Unlimited Private Tabs)
 
+    /// Creates a new tab in the currently active space (Normal or Private).
     public func createNewTab(select: Bool = true, focusAddressBar: Bool = false) {
+        if activeSpace == .privateMode && !isPrivateContentLocked {
+            createNewPrivateTab(select: select, focusAddressBar: focusAddressBar)
+        } else {
+            createNewNormalTab(select: select, focusAddressBar: focusAddressBar)
+        }
+    }
+
+    public func createNewNormalTab(select: Bool = true, focusAddressBar: Bool = false) {
+        if activeSpace == .privateMode {
+            lockPrivateModeOnExit()
+        }
         captureThumbnailForActiveTab()
         activeTab.webController?.setMediaSuspended(true)
 
-        let newTab = BrowserTab()
+        let newTab = BrowserTab(isPrivate: false)
         tabs.append(newTab)
         if select {
+            activeSpace = .normal
             activeTabID = newTab.id
+            lastNormalTabID = newTab.id
+            switcherSpace = .normal
             isShowingTabSwitcher = false
             isEditingAddressBar = focusAddressBar
             addressInputText = ""
@@ -251,22 +333,71 @@ public final class BrowserStore: ObservableObject {
         enforceMemoryBudget(underMemoryPressure: false)
     }
 
-    public func openURLInNewTab(_ url: URL, switchToTab: Bool = false) {
+    /// Creates a new Private (Incognito) tab. Users can open unlimited private tabs.
+    /// Blocked only if existing private tabs are currently locked until unlocked.
+    public func createNewPrivateTab(select: Bool = true, focusAddressBar: Bool = false) {
+        if isPrivateContentLocked {
+            switcherSpace = .privateMode
+            isShowingTabSwitcher = true
+            return
+        }
+
+        captureThumbnailForActiveTab()
+        activeTab.webController?.setMediaSuspended(true)
+
+        let newTab = BrowserTab(isPrivate: true)
+        privateTabs.append(newTab)
+        if select {
+            activeSpace = .privateMode
+            activeTabID = newTab.id
+            lastPrivateTabID = newTab.id
+            switcherSpace = .privateMode
+            isShowingTabSwitcher = false
+            isEditingAddressBar = focusAddressBar
+            addressInputText = ""
+        }
+        enforceMemoryBudget(underMemoryPressure: false)
+    }
+
+    public func openURLInNewTab(_ url: URL, switchToTab: Bool = false, isPrivate: Bool? = nil) {
+        let targetPrivate = isPrivate ?? (activeSpace == .privateMode)
+        if targetPrivate && isPrivateContentLocked {
+            showToast("Mở khóa mục ẩn danh để mở tab ẩn danh mới")
+            return
+        }
+
         if switchToTab {
+            if activeSpace == .privateMode && !targetPrivate {
+                lockPrivateModeOnExit()
+            }
             captureThumbnailForActiveTab()
             activeTab.webController?.setMediaSuspended(true)
         }
 
-        let newTab = BrowserTab(url: url, title: URLResolver.displayDomain(for: url))
-        tabs.append(newTab)
+        let newTab = BrowserTab(
+            isPrivate: targetPrivate,
+            url: url,
+            title: URLResolver.displayDomain(for: url)
+        )
+        if targetPrivate {
+            privateTabs.append(newTab)
+        } else {
+            tabs.append(newTab)
+        }
 
         if switchToTab {
+            activeSpace = targetPrivate ? .privateMode : .normal
             activeTabID = newTab.id
+            if targetPrivate {
+                lastPrivateTabID = newTab.id
+            } else {
+                lastNormalTabID = newTab.id
+            }
+            switcherSpace = activeSpace
             isShowingTabSwitcher = false
             loadURL(url, in: newTab)
         } else {
-            // Keep background tab lightweight; mark ready to load immediately on first visit or warm-load if under budget.
-            let liveCount = tabs.filter { $0.webController != nil }.count
+            let liveCount = allTabs.filter { $0.webController != nil }.count
             if liveCount < memoryPolicy.maxLiveWebViews {
                 let controller = ensureWebController(for: newTab)
                 controller.setMediaSuspended(true)
@@ -274,77 +405,230 @@ public final class BrowserStore: ObservableObject {
             } else {
                 newTab.isSuspended = true
             }
-            showToast("Đã mở trong tab mới")
+            showToast(targetPrivate ? "Đã mở trong tab ẩn danh mới" : "Đã mở trong tab mới")
         }
         enforceMemoryBudget(underMemoryPressure: false)
     }
 
     public func selectTab(_ id: UUID) {
-        guard let target = tabs.first(where: { $0.id == id }) else { return }
+        if let targetNormal = tabs.first(where: { $0.id == id }) {
+            let wasInPrivate = (activeSpace == .privateMode || switcherSpace == .privateMode)
+            if activeTabID != id {
+                captureThumbnailForActiveTab()
+                activeTab.webController?.setMediaSuspended(true)
+            }
 
-        if activeTabID != id {
-            captureThumbnailForActiveTab()
-            activeTab.webController?.setMediaSuspended(true)
-            activeTabID = id
-        }
-
-        target.lastAccessedAt = Date()
-        isShowingTabSwitcher = false
-        isEditingAddressBar = false
-
-        // Resume existing WKWebView without reloading, OR wake a memory-suspended tab restoring scroll offset.
-        if let liveController = target.webController {
-            liveController.setMediaSuspended(false)
-            target.syncFromController()
-        } else if let savedURL = target.url {
-            let scrollY = target.savedScrollOffsetY
-            loadURL(savedURL, in: target, restoreScrollY: scrollY)
-        }
-
-        enforceMemoryBudget(underMemoryPressure: false)
-    }
-
-    public func closeTab(_ id: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        let removed = tabs.remove(at: index)
-        removed.teardown()
-
-        if tabs.isEmpty {
-            let fresh = BrowserTab()
-            tabs = [fresh]
-            activeTabID = fresh.id
+            activeSpace = .normal
+            activeTabID = targetNormal.id
+            lastNormalTabID = targetNormal.id
+            switcherSpace = .normal
             isShowingTabSwitcher = false
+            isEditingAddressBar = false
+
+            if wasInPrivate {
+                lockPrivateModeOnExit()
+            }
+
+            resumeOrWakeTab(targetNormal)
+            enforceMemoryBudget(underMemoryPressure: false)
             return
         }
 
-        if activeTabID == id {
-            let nextIndex = min(index, tabs.count - 1)
-            let nextTab = tabs[nextIndex]
-            activeTabID = nextTab.id
-            nextTab.lastAccessedAt = Date()
-            if let liveController = nextTab.webController {
-                liveController.setMediaSuspended(false)
-            } else if let savedURL = nextTab.url {
-                loadURL(savedURL, in: nextTab, restoreScrollY: nextTab.savedScrollOffsetY)
+        if let targetPrivate = privateTabs.first(where: { $0.id == id }) {
+            guard !isPrivateContentLocked else {
+                switcherSpace = .privateMode
+                isShowingTabSwitcher = true
+                return
+            }
+
+            if activeTabID != id {
+                captureThumbnailForActiveTab()
+                activeTab.webController?.setMediaSuspended(true)
+            }
+
+            activeSpace = .privateMode
+            activeTabID = targetPrivate.id
+            lastPrivateTabID = targetPrivate.id
+            switcherSpace = .privateMode
+            isShowingTabSwitcher = false
+            isEditingAddressBar = false
+
+            resumeOrWakeTab(targetPrivate)
+            enforceMemoryBudget(underMemoryPressure: false)
+        }
+    }
+
+    /// Closes an individual tab (Normal or Private) without affecting any other open tabs.
+    public func closeTab(_ id: UUID) {
+        if let normalIdx = tabs.firstIndex(where: { $0.id == id }) {
+            let removed = tabs.remove(at: normalIdx)
+            removed.teardown()
+
+            if tabs.isEmpty {
+                let fresh = BrowserTab(isPrivate: false)
+                tabs = [fresh]
+                lastNormalTabID = fresh.id
+                if activeSpace == .normal {
+                    activeTabID = fresh.id
+                }
+                return
+            }
+
+            if lastNormalTabID == id {
+                let nextIdx = min(normalIdx, tabs.count - 1)
+                lastNormalTabID = tabs[nextIdx].id
+            }
+
+            if activeSpace == .normal && activeTabID == id {
+                let nextIdx = min(normalIdx, tabs.count - 1)
+                let nextTab = tabs[nextIdx]
+                activeTabID = nextTab.id
+                lastNormalTabID = nextTab.id
+                resumeOrWakeTab(nextTab)
+            }
+            return
+        }
+
+        if let privateIdx = privateTabs.firstIndex(where: { $0.id == id }) {
+            let removed = privateTabs.remove(at: privateIdx)
+            removed.teardown()
+
+            if privateTabs.isEmpty {
+                resetPrivateSessionAfterAllClosed()
+                if activeSpace == .privateMode {
+                    switchToNormalTabWithoutLocking()
+                }
+                return
+            }
+
+            if lastPrivateTabID == id {
+                let nextIdx = min(privateIdx, privateTabs.count - 1)
+                lastPrivateTabID = privateTabs[nextIdx].id
+            }
+
+            if activeSpace == .privateMode && activeTabID == id {
+                let nextIdx = min(privateIdx, privateTabs.count - 1)
+                let nextTab = privateTabs[nextIdx]
+                activeTabID = nextTab.id
+                lastPrivateTabID = nextTab.id
+                resumeOrWakeTab(nextTab)
             }
         }
     }
 
+    /// Closes the currently active tab cleanly (convenience action).
+    public func closeActiveTab() {
+        closeTab(activeTab.id)
+    }
+
+    /// Closes all Normal tabs and opens a clean fresh Normal New Tab.
+    /// Does not delete open Private tabs.
     public func closeAllTabs() {
         for tab in tabs {
             tab.teardown()
         }
-        let fresh = BrowserTab()
+        let fresh = BrowserTab(isPrivate: false)
         tabs = [fresh]
-        activeTabID = fresh.id
-        isShowingTabSwitcher = false
-        isEditingAddressBar = false
+        lastNormalTabID = fresh.id
+        if activeSpace == .normal {
+            activeTabID = fresh.id
+            isShowingTabSwitcher = false
+            isEditingAddressBar = false
+        }
+    }
+
+    /// Closes all Private tabs and immediately wipes the ephemeral `WKWebsiteDataStore`.
+    /// Does not affect open Normal tabs.
+    public func closeAllPrivateTabs() {
+        for tab in privateTabs {
+            tab.teardown()
+        }
+        privateTabs.removeAll()
+        resetPrivateSessionAfterAllClosed()
+
+        if activeSpace == .privateMode {
+            switchToNormalTabWithoutLocking()
+        }
     }
 
     public func openTabSwitcher() {
         isEditingAddressBar = false
         captureThumbnailForActiveTab()
+        switcherSpace = activeSpace
+        privateAuthError = nil
         isShowingTabSwitcher = true
+    }
+
+    /// Switches between Normal and Private tabs inside the Tab Switcher.
+    /// Exiting the Private tab section immediately auto-locks Private tabs if enabled.
+    public func setSwitcherSpace(_ space: TabSpace) {
+        guard switcherSpace != space else { return }
+        let leavingPrivate = (switcherSpace == .privateMode && space == .normal)
+        switcherSpace = space
+        privateAuthError = nil
+
+        if leavingPrivate {
+            lockPrivateModeOnExit()
+        }
+    }
+
+    /// Leaves a locked Private tab and returns safely to the user's Normal browsing session.
+    public func returnToNormalBrowsing() {
+        lockPrivateModeOnExit()
+        switchToNormalTabWithoutLocking()
+        switcherSpace = .normal
+        isShowingTabSwitcher = false
+        isEditingAddressBar = false
+    }
+
+    /// Dismisses the Tab Switcher cleanly. If the user is on the Normal section while their
+    /// previously active tab was Private, safely switches into Normal mode and locks Private tabs.
+    public func dismissTabSwitcher() {
+        if switcherSpace == .normal && activeSpace == .privateMode {
+            returnToNormalBrowsing()
+            return
+        }
+        if switcherSpace == .privateMode && (privateTabs.isEmpty || isPrivateContentLocked) {
+            if activeSpace == .privateMode {
+                returnToNormalBrowsing()
+            } else {
+                isShowingTabSwitcher = false
+            }
+            return
+        }
+        isShowingTabSwitcher = false
+    }
+
+    // MARK: - Private Mode Lock & Authentication (Face ID / Touch ID / Passcode)
+
+    public func unlockPrivateWithSystemAuth() async {
+        privateAuthError = nil
+        let outcome = await privateAuthService.authenticateWithSystem()
+        switch outcome {
+        case .authenticated:
+            completePrivateUnlock()
+        case .cancelled:
+            break
+        case .unavailable(let message), .failed(let message):
+            privateAuthError = message
+        }
+    }
+
+    public func unlockPrivateWithCustomPasscode(_ rawPasscode: String) -> Bool {
+        if privateAuthService.verifyCustomPasscode(rawPasscode) {
+            privateAuthError = nil
+            completePrivateUnlock()
+            return true
+        }
+        privateAuthError = "Mật khẩu ẩn danh không đúng. Vui lòng thử lại."
+        return false
+    }
+
+    public func setPrivateLockEnabled(_ enabled: Bool) {
+        privateLockEnabled = enabled
+        settingsStorage.privateLockEnabled = enabled
+        lockStateMachine.handleLockSettingChanged(lockEnabled: enabled)
+        syncPublishedLockState()
     }
 
     // MARK: - Settings & Adblock
@@ -353,7 +637,7 @@ public final class BrowserStore: ObservableObject {
         adblockEnabled = enabled
         settingsStorage.adblockEnabled = enabled
 
-        let liveControllers = tabs.compactMap { $0.webController?.userContentController }
+        let liveControllers = allTabs.compactMap { $0.webController?.userContentController }
         let reloadTabID = (activeTab.url != nil) ? activeTab.id : nil
 
         adblockService.syncAll(controllers: liveControllers, enabled: enabled) { [weak self] in
@@ -382,18 +666,21 @@ public final class BrowserStore: ObservableObject {
 
     public func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
+        case .inactive:
+            // Immediately lock private tabs when switching apps or locking iPhone so App Switcher never leaks them.
+            lockPrivateModeOnBackground()
         case .background:
-            // Suspend media across background tabs and trim excess live WebViews to stay friendly to iOS jetsam.
-            for tab in tabs where tab.id != activeTabID {
+            lockPrivateModeOnBackground()
+            for tab in allTabs where tab.id != activeTabID {
                 tab.webController?.setMediaSuspended(true)
             }
-            if tabs.count > memoryPolicy.maxLiveWebViews {
+            if allTabs.count > memoryPolicy.maxLiveWebViews {
                 enforceMemoryBudget(underMemoryPressure: false)
             }
         case .active:
-            activeTab.webController?.setMediaSuspended(false)
-        case .inactive:
-            break
+            if !isViewingLockedPrivateTab {
+                activeTab.webController?.setMediaSuspended(false)
+            }
         @unknown default:
             break
         }
@@ -411,14 +698,96 @@ public final class BrowserStore: ObservableObject {
 
     // MARK: - Private Helpers
 
+    private func completePrivateUnlock() {
+        lockStateMachine.handleAuthenticationSucceeded()
+        syncPublishedLockState()
+        if activeSpace == .privateMode, let currentPrivate = privateTabs.first(where: { $0.id == activeTabID }) {
+            resumeOrWakeTab(currentPrivate)
+        }
+    }
+
+    private func lockPrivateModeOnExit() {
+        lockStateMachine.handleExitPrivateMode(
+            hasPrivateTabs: !privateTabs.isEmpty,
+            lockEnabled: privateLockEnabled
+        )
+        syncPublishedLockState()
+        if isPrivateLocked {
+            for tab in privateTabs {
+                tab.webController?.setMediaSuspended(true)
+            }
+        }
+    }
+
+    private func lockPrivateModeOnBackground() {
+        lockStateMachine.handleAppWillResignOrBackground(
+            hasPrivateTabs: !privateTabs.isEmpty,
+            lockEnabled: privateLockEnabled
+        )
+        syncPublishedLockState()
+        if isPrivateLocked {
+            isEditingAddressBar = false
+            for tab in privateTabs {
+                tab.webController?.setMediaSuspended(true)
+            }
+        }
+    }
+
+    private func resetPrivateSessionAfterAllClosed() {
+        lastPrivateTabID = nil
+        privateDataStore = .nonPersistent()
+        privateAuthError = nil
+        lockStateMachine.handleAllPrivateTabsClosed()
+        syncPublishedLockState()
+    }
+
+    private func switchToNormalTabWithoutLocking() {
+        let targetNormal = tabs.first(where: { $0.id == lastNormalTabID }) ?? tabs.first
+        if let normal = targetNormal {
+            activeSpace = .normal
+            activeTabID = normal.id
+            lastNormalTabID = normal.id
+            resumeOrWakeTab(normal)
+        } else {
+            let fresh = BrowserTab(isPrivate: false)
+            tabs = [fresh]
+            activeSpace = .normal
+            activeTabID = fresh.id
+            lastNormalTabID = fresh.id
+        }
+    }
+
+    private func syncPublishedLockState() {
+        let protected = lockStateMachine.shouldProtectPrivateContent(
+            hasPrivateTabs: !privateTabs.isEmpty,
+            lockEnabled: privateLockEnabled
+        )
+        if isPrivateLocked != protected {
+            isPrivateLocked = protected
+        }
+    }
+
+    private func resumeOrWakeTab(_ tab: BrowserTab) {
+        tab.lastAccessedAt = Date()
+        if let liveController = tab.webController {
+            liveController.setMediaSuspended(false)
+            tab.syncFromController()
+        } else if let savedURL = tab.url {
+            loadURL(savedURL, in: tab, restoreScrollY: tab.savedScrollOffsetY)
+        }
+    }
+
     private func ensureWebController(for tab: BrowserTab) -> TabWebViewController {
         if let existing = tab.webController {
             return existing
         }
 
+        let store = tab.isPrivate ? privateDataStore : WKWebsiteDataStore.default()
         let controller = TabWebViewController(
             adblockService: adblockService,
-            adblockEnabled: adblockEnabled
+            adblockEnabled: adblockEnabled,
+            websiteDataStore: store,
+            isPrivate: tab.isPrivate
         )
 
         controller.onStateChanged = { [weak tab] in
@@ -429,8 +798,9 @@ public final class BrowserStore: ObservableObject {
             tab?.loadError = error
         }
 
+        let tabIsPrivate = tab.isPrivate
         controller.onOpenInNewTab = { [weak self] newURL in
-            self?.openURLInNewTab(newURL, switchToTab: false)
+            self?.openURLInNewTab(newURL, switchToTab: false, isPrivate: tabIsPrivate)
         }
 
         controller.onCopyLink = { [weak self] _ in
@@ -445,7 +815,6 @@ public final class BrowserStore: ObservableObject {
             guard let self, let tab else { return }
             let savedURL = tab.url
             if tab.id == self.activeTabID, let reloadURL = savedURL {
-                // Recover gracefully without crashing or leaving a blank white canvas.
                 tab.loadError = WebErrorFormatter.webProcessTerminatedError(url: reloadURL)
                 tab.isLoading = false
                 tab.estimatedProgress = 0
@@ -459,6 +828,7 @@ public final class BrowserStore: ObservableObject {
     }
 
     private func captureThumbnailForActiveTab() {
+        guard !isViewingLockedPrivateTab else { return }
         let tab = activeTab
         guard !tab.isNewTab, let controller = tab.webController else { return }
         tab.savedScrollOffsetY = controller.currentScrollOffsetY()
@@ -480,10 +850,11 @@ public final class BrowserStore: ObservableObject {
     }
 
     private func enforceMemoryBudget(underMemoryPressure: Bool) {
-        let metas = tabs.map {
+        let combined = allTabs
+        let metas = combined.map {
             TabSnapshotMeta(id: $0.id, lastAccessedAt: $0.lastAccessedAt, hasURL: $0.url != nil)
         }
-        let liveIDs = Set(tabs.compactMap { $0.webController != nil ? $0.id : nil })
+        let liveIDs = Set(combined.compactMap { $0.webController != nil ? $0.id : nil })
         let toSuspend = Set(
             memoryPolicy.tabIDsToSuspend(
                 tabs: metas,
@@ -494,10 +865,9 @@ public final class BrowserStore: ObservableObject {
         )
 
         guard !toSuspend.isEmpty else { return }
-        for tab in tabs where toSuspend.contains(tab.id) {
+        for tab in combined where toSuspend.contains(tab.id) {
             tab.suspendToSaveMemory()
             if underMemoryPressure {
-                // Drop thumbnails on memory warning to immediately reclaim bitmap RAM.
                 tab.thumbnail = nil
             }
         }
