@@ -45,15 +45,23 @@ public struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(
-                        "Khóa tab ẩn danh khi thoát",
-                        isOn: Binding(
-                            get: { store.privateLockEnabled },
-                            set: { store.setPrivateLockEnabled($0) }
-                        )
-                    )
-                    .tint(WATheme.accent)
-                    .disabled(store.isPrivateContentLocked)
+                    HStack {
+                        Label("Khóa khi thoát ẩn danh", systemImage: "lock.shield")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text("Mặc định")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(WATheme.accent)
+                    }
+
+                    HStack {
+                        Label("Chặn chụp & quay màn hình", systemImage: "eye.slash")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text("Mặc định")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(WATheme.accent)
+                    }
 
                     Button {
                         isShowingPasscodeSheet = true
@@ -69,12 +77,12 @@ public struct SettingsView: View {
                     }
                     .disabled(store.isPrivateContentLocked)
                 } header: {
-                    Text("Ẩn danh & Khóa bảo vệ")
+                    Text("Ẩn danh & Bảo vệ mặc định")
                 } footer: {
                     Text(
                         store.isPrivateContentLocked
-                            ? "Các tab ẩn danh đang được khóa. Hãy mở khóa mục ẩn danh trước khi thay đổi cài đặt khóa bảo vệ."
-                            : "Mặc định sử dụng Face ID / Touch ID hoặc mật mã iPhone để tự động khóa các tab ẩn danh ngay khi bạn rời khỏi mục ẩn danh hoặc thoát ứng dụng."
+                            ? "Các tab ẩn danh đang được khóa. Hãy mở khóa mục ẩn danh trước khi thay đổi mật khẩu riêng."
+                            : "Chế độ Ẩn danh luôn tự động khóa bằng Face ID / Touch ID / Mật mã iPhone khi thoát và chặn chụp / quay màn hình theo mặc định."
                     )
                 }
 
@@ -258,8 +266,8 @@ private struct PrivacyAndAboutView: View {
                 )
 
                 infoBlock(
-                    title: "Chế độ Ẩn danh & Khóa bảo vệ tự động",
-                    body: "Các tab trong mục Ẩn danh sử dụng kho dữ liệu tạm không lưu đĩa (WKWebsiteDataStore.nonPersistent()), tách biệt hoàn toàn khỏi tab thường và bị xóa sạch ngay khi đóng hết tab ẩn danh. Khi bạn rời mục ẩn danh hoặc chuyển khỏi ứng dụng, hệ thống tự động khóa bằng Face ID / Touch ID / mật mã."
+                    title: "Chế độ Ẩn danh, Khóa tự động & Chặn chụp màn hình",
+                    body: "Các tab trong mục Ẩn danh sử dụng kho dữ liệu tạm không lưu đĩa (WKWebsiteDataStore.nonPersistent()), tách biệt hoàn toàn khỏi tab thường và bị xóa sạch ngay khi đóng hết tab ẩn danh. Tính năng tự động khóa bằng Face ID / Touch ID / mật mã khi thoát và chặn chụp / quay màn hình trong tab ẩn danh luôn được bật mặc định để bảo vệ quyền riêng tư."
                 )
 
                 infoBlock(

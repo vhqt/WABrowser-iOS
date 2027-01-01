@@ -18,6 +18,12 @@ public struct BrowserRootView: View {
             if store.isViewingLockedPrivateTab {
                 PrivateLockOverlayView(store: store, showReturnToNormalButton: true)
                     .zIndex(10)
+            } else if store.activeSpace == .privateMode && store.isScreenCaptured {
+                ScreenRecordingBlockedOverlayView(
+                    showReturnToNormalButton: true,
+                    onReturnToNormal: { store.returnToNormalBrowsing() }
+                )
+                .zIndex(10)
             }
         }
         .fullScreenCover(isPresented: $store.isShowingTabSwitcher) {
@@ -122,15 +128,30 @@ private struct ActiveTabChromeContainer: View {
     var body: some View {
         VStack(spacing: 0) {
             if shouldShowTopAddressBar {
-                AddressBarView(
-                    tab: tab,
-                    isEditing: $store.isEditingAddressBar,
-                    inputText: $store.addressInputText,
-                    onSubmit: { store.submitAddressBarInput($0) },
-                    onReloadOrStop: { store.reloadOrStop() },
-                    onCopyAddress: { store.copyActiveAddress() },
-                    onPasteAndGo: { store.pasteAndGo() }
-                )
+                if tab.isPrivate {
+                    SecureCaptureContainer(isProtected: true) {
+                        AddressBarView(
+                            tab: tab,
+                            isEditing: $store.isEditingAddressBar,
+                            inputText: $store.addressInputText,
+                            onSubmit: { store.submitAddressBarInput($0) },
+                            onReloadOrStop: { store.reloadOrStop() },
+                            onCopyAddress: { store.copyActiveAddress() },
+                            onPasteAndGo: { store.pasteAndGo() }
+                        )
+                    }
+                    .frame(height: 58)
+                } else {
+                    AddressBarView(
+                        tab: tab,
+                        isEditing: $store.isEditingAddressBar,
+                        inputText: $store.addressInputText,
+                        onSubmit: { store.submitAddressBarInput($0) },
+                        onReloadOrStop: { store.reloadOrStop() },
+                        onCopyAddress: { store.copyActiveAddress() },
+                        onPasteAndGo: { store.pasteAndGo() }
+                    )
+                }
             }
 
             ZStack(alignment: .bottom) {
@@ -175,22 +196,45 @@ private struct ActiveTabChromeContainer: View {
     @ViewBuilder
     private var viewportContent: some View {
         if let error = tab.loadError {
-            WebErrorView(error: error) {
-                store.reloadOrStop()
+            if tab.isPrivate {
+                SecureCaptureContainer(isProtected: true) {
+                    WebErrorView(error: error) {
+                        store.reloadOrStop()
+                    }
+                }
+            } else {
+                WebErrorView(error: error) {
+                    store.reloadOrStop()
+                }
             }
         } else if tab.isNewTab {
-            NewTabView(
-                isPrivate: tab.isPrivate,
-                onTapSearchBar: {
-                    store.addressInputText = ""
-                    store.isEditingAddressBar = true
-                },
-                onPasteAndGo: {
-                    store.pasteAndGo()
+            if tab.isPrivate {
+                SecureCaptureContainer(isProtected: true) {
+                    NewTabView(
+                        isPrivate: true,
+                        onTapSearchBar: {
+                            store.addressInputText = ""
+                            store.isEditingAddressBar = true
+                        },
+                        onPasteAndGo: {
+                            store.pasteAndGo()
+                        }
+                    )
                 }
-            )
+            } else {
+                NewTabView(
+                    isPrivate: false,
+                    onTapSearchBar: {
+                        store.addressInputText = ""
+                        store.isEditingAddressBar = true
+                    },
+                    onPasteAndGo: {
+                        store.pasteAndGo()
+                    }
+                )
+            }
         } else if let controller = tab.webController {
-            WebViewContainerView(webView: controller.webView)
+            WebViewContainerView(webView: controller.webView, isProtected: tab.isPrivate)
         } else {
             VStack(spacing: 12) {
                 ProgressView()

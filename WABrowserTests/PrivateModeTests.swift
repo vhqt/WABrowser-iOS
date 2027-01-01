@@ -2,25 +2,25 @@ import XCTest
 @testable import WABrowser
 
 final class PrivateModeTests: XCTestCase {
-    func testPrivateLockStateMachineAutoLocksOnExitAndBackground() {
+    func testPrivateLockStateMachineAlwaysAutoLocksOnExitAndBackground() {
         var sm = PrivateLockStateMachine()
         XCTAssertFalse(sm.isLocked)
 
         // No private tabs open -> exiting does not lock
-        sm.handleExitPrivateMode(hasPrivateTabs: false, lockEnabled: true)
-        XCTAssertFalse(sm.shouldProtectPrivateContent(hasPrivateTabs: false, lockEnabled: true))
+        sm.handleExitPrivateMode(hasPrivateTabs: false)
+        XCTAssertFalse(sm.shouldProtectPrivateContent(hasPrivateTabs: false))
 
-        // Private tabs open -> exiting private mode immediately locks
-        sm.handleExitPrivateMode(hasPrivateTabs: true, lockEnabled: true)
+        // Private tabs open -> exiting private mode always locks (cannot be turned off)
+        sm.handleExitPrivateMode(hasPrivateTabs: true)
         XCTAssertTrue(sm.isLocked)
-        XCTAssertTrue(sm.shouldProtectPrivateContent(hasPrivateTabs: true, lockEnabled: true))
+        XCTAssertTrue(sm.shouldProtectPrivateContent(hasPrivateTabs: true))
 
         // Unlocking clears lock
         sm.handleAuthenticationSucceeded()
         XCTAssertFalse(sm.isLocked)
 
         // Moving to background immediately locks again
-        sm.handleAppWillResignOrBackground(hasPrivateTabs: true, lockEnabled: true)
+        sm.handleAppWillResignOrBackground(hasPrivateTabs: true)
         XCTAssertTrue(sm.isLocked)
 
         // Closing all private tabs clears lock
@@ -37,7 +37,7 @@ final class PrivateModeTests: XCTestCase {
     }
 
     @MainActor
-    func testUnlimitedPrivateTabsIndividualCloseAndAutoLockOnExit() {
+    func testUnlimitedPrivateTabsIndividualCloseAndMandatoryAutoLockOnExit() {
         let suiteName = "com.vhqt.WABrowser.privatetests.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Failed to allocate isolated UserDefaults suite")
@@ -62,12 +62,12 @@ final class PrivateModeTests: XCTestCase {
         XCTAssertEqual(store.privateTabCount, 4)
         XCTAssertFalse(store.privateTabs.contains(where: { $0.id == secondPrivateID }))
 
-        // Exit private mode by selecting a normal tab -> auto-locks private section immediately!
+        // Exit private mode by selecting a normal tab -> always auto-locks private section!
         store.selectTab(initialNormalID)
         XCTAssertEqual(store.activeSpace, .normal)
         XCTAssertTrue(store.isPrivateContentLocked)
 
-        // Also test closing an individual normal tab when multiple normal tabs exist
+        // Closing an individual normal tab when multiple normal tabs exist
         store.createNewNormalTab(select: true)
         let secondNormalID = store.activeTabID
         XCTAssertEqual(store.tabCount, 2)
@@ -82,7 +82,7 @@ final class PrivateModeTests: XCTestCase {
     }
 
     @MainActor
-    func testBackgroundingAppAutoLocksOpenPrivateTabs() {
+    func testBackgroundingAppAlwaysAutoLocksOpenPrivateTabs() {
         let suiteName = "com.vhqt.WABrowser.bgtests.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Failed to allocate isolated UserDefaults suite")

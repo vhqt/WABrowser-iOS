@@ -22,9 +22,27 @@ public struct TabSwitcherView: View {
 
     private var canShowCloseAll: Bool {
         if isViewingPrivateSection {
-            return !store.isPrivateContentLocked && !store.privateTabs.isEmpty
+            return !store.isPrivateContentLocked && !store.isScreenCaptured && !store.privateTabs.isEmpty
         }
         return !store.tabs.isEmpty
+    }
+
+    private var tabGridScrollView: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(displayedTabs) { tab in
+                    TabCardView(
+                        tab: tab,
+                        isActive: tab.id == store.activeTabID && store.activeSpace == store.switcherSpace,
+                        onSelect: { store.selectTab(tab.id) },
+                        onClose: { store.closeTab(tab.id) }
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+        }
+        .background(WATheme.switcherBackground)
     }
 
     public var body: some View {
@@ -33,27 +51,22 @@ public struct TabSwitcherView: View {
 
             if isViewingPrivateSection && store.isPrivateContentLocked {
                 PrivateLockOverlayView(store: store, showReturnToNormalButton: false)
+            } else if isViewingPrivateSection && store.isScreenCaptured {
+                ScreenRecordingBlockedOverlayView(
+                    showReturnToNormalButton: true,
+                    onReturnToNormal: { store.setSwitcherSpace(.normal) }
+                )
             } else if isViewingPrivateSection && store.privateTabs.isEmpty {
                 emptyPrivateView
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(displayedTabs) { tab in
-                            TabCardView(
-                                tab: tab,
-                                isActive: tab.id == store.activeTabID && store.activeSpace == store.switcherSpace,
-                                onSelect: { store.selectTab(tab.id) },
-                                onClose: { store.closeTab(tab.id) }
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
+            } else if isViewingPrivateSection {
+                SecureCaptureContainer(isProtected: true) {
+                    tabGridScrollView
                 }
-                .background(WATheme.switcherBackground)
+            } else {
+                tabGridScrollView
             }
 
-            if !(isViewingPrivateSection && store.isPrivateContentLocked) {
+            if !(isViewingPrivateSection && (store.isPrivateContentLocked || store.isScreenCaptured)) {
                 bottomBar
             }
         }

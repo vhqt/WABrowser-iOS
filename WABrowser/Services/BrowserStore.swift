@@ -116,9 +116,9 @@ public final class BrowserStore: ObservableObject {
     @Published public var adblockEnabled: Bool
     @Published public var searchEngine: SearchEngine
     @Published public var appearanceMode: AppearanceMode
-    @Published public var privateLockEnabled: Bool
 
     @Published public private(set) var isPrivateLocked: Bool = false
+    @Published public private(set) var isScreenCaptured: Bool = false
     @Published public var privateAuthError: String?
 
     @Published public var isShowingTabSwitcher: Bool = false
@@ -157,7 +157,7 @@ public final class BrowserStore: ObservableObject {
         self.adblockEnabled = initialAdblock
         self.searchEngine = settingsStorage.searchEngine
         self.appearanceMode = settingsStorage.appearanceMode
-        self.privateLockEnabled = settingsStorage.privateLockEnabled
+        self.isScreenCaptured = UIScreen.main.isCaptured
 
         let firstTab = BrowserTab(isPrivate: false)
         self.tabs = [firstTab]
@@ -168,6 +168,7 @@ public final class BrowserStore: ObservableObject {
         resolvedAdblockService.prepareRules(enabled: initialAdblock)
 
         observeSystemMemoryWarnings()
+        observeScreenCaptureAndScreenshots()
     }
 
     public var activeTab: BrowserTab {
@@ -214,10 +215,16 @@ public final class BrowserStore: ObservableObject {
     }
 
     public var isPrivateContentLocked: Bool {
-        lockStateMachine.shouldProtectPrivateContent(
-            hasPrivateTabs: !privateTabs.isEmpty,
-            lockEnabled: privateLockEnabled
-        )
+        lockStateMachine.shouldProtectPrivateContent(hasPrivateTabs: !privateTabs.isEmpty)
+    }
+
+    /// True whenever the user is viewing a Private tab or Private tab list while the screen is being recorded/mirrored.
+    public var isPrivateScreenCaptureBlocked: Bool {
+        guard isScreenCaptured else { return false }
+        if isShowingTabSwitcher {
+            return switcherSpace == .privateMode
+        }
+        return activeSpace == .privateMode
     }
 
     public var preferredColorScheme: ColorScheme? {
@@ -624,13 +631,6 @@ public final class BrowserStore: ObservableObject {
         return false
     }
 
-    public func setPrivateLockEnabled(_ enabled: Bool) {
-        privateLockEnabled = enabled
-        settingsStorage.privateLockEnabled = enabled
-        lockStateMachine.handleLockSettingChanged(lockEnabled: enabled)
-        syncPublishedLockState()
-    }
-
     // MARK: - Settings & Adblock
 
     public func setAdblockEnabled(_ enabled: Bool) {
@@ -707,10 +707,7 @@ public final class BrowserStore: ObservableObject {
     }
 
     private func lockPrivateModeOnExit() {
-        lockStateMachine.handleExitPrivateMode(
-            hasPrivateTabs: !privateTabs.isEmpty,
-            lockEnabled: privateLockEnabled
-        )
+        lockStateMachine.handleExitPrivateMode(hasPrivateTabs: !privateTabs.isEmpty)
         syncPublishedLockState()
         if isPrivateLocked {
             for tab in privateTabs {
@@ -720,10 +717,7 @@ public final class BrowserStore: ObservableObject {
     }
 
     private func lockPrivateModeOnBackground() {
-        lockStateMachine.handleAppWillResignOrBackground(
-            hasPrivateTabs: !privateTabs.isEmpty,
-            lockEnabled: privateLockEnabled
-        )
+        lockStateMachine.handleAppWillResignOrBackground(hasPrivateTabs: !privateTabs.isEmpty)
         syncPublishedLockState()
         if isPrivateLocked {
             isEditingAddressBar = false
@@ -758,10 +752,7 @@ public final class BrowserStore: ObservableObject {
     }
 
     private func syncPublishedLockState() {
-        let protected = lockStateMachine.shouldProtectPrivateContent(
-            hasPrivateTabs: !privateTabs.isEmpty,
-            lockEnabled: privateLockEnabled
-        )
+        let protected = lockStateMachine.shouldProtectPrivateContent(hasPrivateTabs: !privateTabs.isEmpty)
         if isPrivateLocked != protected {
             isPrivateLocked = protected
         }
@@ -845,6 +836,30 @@ public final class BrowserStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.enforceMemoryBudget(underMemoryPressure: true)
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeScreenCaptureAndScreenshots() {
+        NotificationCenter.default
+            .publisher(for: UIScreen.capturedDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.isScreenCaptured = UIScreen.main.isCaptured
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default
+            .publisher(for: UIApplication.userDidTakeScreenshotNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let inPrivateContext = self.isShowingTabSwitcher
+                    ? (self.switcherSpace == .privateMode)
+                    : (self.activeSpace == .privateMode)
+                if inPrivateContext {
+                    self.showToast("Chụp màn hình đã bị chặn trong tab ẩn danh")
+                }
             }
             .store(in: &cancellables)
     }

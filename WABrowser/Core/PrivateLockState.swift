@@ -5,9 +5,8 @@ public enum TabSpace: String, CaseIterable, Equatable, Sendable {
     case privateMode
 }
 
-/// Pure, deterministic state machine governing automatic locking of Private (Incognito) tabs.
-/// Guarantees that whenever at least one private tab exists and locking is enabled, exiting
-/// Private mode or leaving the app immediately locks access until re-authenticated.
+/// Pure, deterministic state machine governing mandatory automatic locking of Private (Incognito) tabs.
+/// Auto-lock is always enforced by default and cannot be disabled.
 public struct PrivateLockStateMachine: Equatable, Sendable {
     public private(set) var isLocked: Bool
 
@@ -15,23 +14,14 @@ public struct PrivateLockStateMachine: Equatable, Sendable {
         self.isLocked = isLocked
     }
 
-    /// Locks private tabs when the user leaves Private mode (e.g. switches to Normal tabs)
-    /// if auto-lock is enabled and there is at least one open private tab.
-    public mutating func handleExitPrivateMode(hasPrivateTabs: Bool, lockEnabled: Bool) {
-        if lockEnabled && hasPrivateTabs {
-            isLocked = true
-        } else if !hasPrivateTabs {
-            isLocked = false
-        }
+    /// Always locks private tabs when leaving Private mode if at least one private tab is open.
+    public mutating func handleExitPrivateMode(hasPrivateTabs: Bool) {
+        isLocked = hasPrivateTabs
     }
 
-    /// Locks private tabs when the app moves to `.inactive` or `.background`.
-    public mutating func handleAppWillResignOrBackground(hasPrivateTabs: Bool, lockEnabled: Bool) {
-        if lockEnabled && hasPrivateTabs {
-            isLocked = true
-        } else if !hasPrivateTabs {
-            isLocked = false
-        }
+    /// Always locks private tabs when the app moves to `.inactive` or `.background`.
+    public mutating func handleAppWillResignOrBackground(hasPrivateTabs: Bool) {
+        isLocked = hasPrivateTabs
     }
 
     /// Clears lock state when the user successfully authenticates via Face ID / Touch ID / Passcode.
@@ -44,16 +34,9 @@ public struct PrivateLockStateMachine: Equatable, Sendable {
         isLocked = false
     }
 
-    /// Synchronizes lock state when the user toggles the Private Lock setting.
-    public mutating func handleLockSettingChanged(lockEnabled: Bool) {
-        if !lockEnabled {
-            isLocked = false
-        }
-    }
-
-    /// Returns whether private content should currently be hidden behind the lock screen.
-    public func shouldProtectPrivateContent(hasPrivateTabs: Bool, lockEnabled: Bool) -> Bool {
-        lockEnabled && hasPrivateTabs && isLocked
+    /// Returns whether private content must currently be shielded behind the lock screen.
+    public func shouldProtectPrivateContent(hasPrivateTabs: Bool) -> Bool {
+        hasPrivateTabs && isLocked
     }
 }
 
